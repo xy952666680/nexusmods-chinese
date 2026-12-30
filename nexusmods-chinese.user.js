@@ -2,7 +2,7 @@
 // @name         NexusMods 中文化插件
 // @namespace    https://github.com/SychO3/nexusmods-chinese
 // @description  仅翻译 Nexus Mods 界面元素为简体中文，不修改 Mod 标题和描述。
-// @version      0.2.5
+// @version      0.2.6
 // @author       SychO
 // @match        https://*.nexusmods.com/*
 // @match        https://nexusmods.com/*
@@ -219,8 +219,8 @@
     subtree: true,
     characterData: true,
     // 监听常见可翻译属性 + (style/class/id 用于广告可见性变化兜底)
+    // 注意：不能监听 value —— 输入框每次输入都会改 value 属性，会反复触发翻译
     attributeFilter: [
-      'value',
       'placeholder',
       'aria-label',
       'title',
@@ -395,7 +395,7 @@
           // 仅当样式 / 类名 / id 改变时，才认为可能影响广告可见性
           if (attrName === 'style' || attrName === 'class' || attrName === 'id') {
             adRoots.add(target);
-            // style/class/id 不需要跑 translateElementAttributes（它只翻译 value/placeholder/title/...）
+            // style/class/id 不需要跑 translateElementAttributes（它只翻译 placeholder/title/...）
           } else {
             // 其它属性变更：只翻译相关属性，不重跑整棵子树
             attrTargets.add(target);
@@ -1076,12 +1076,45 @@
   }
 
   /**
-   * 翻译元素的常见文本属性
+   * 判断元素本身是否为可编辑控件（输入框、文本域、contenteditable 宿主）
+   */
+  function isEditableHost(el) {
+    if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
+
+    const tag = el.tagName ? el.tagName.toUpperCase() : '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return true;
+
+    const ce = typeof el.getAttribute === 'function' ? el.getAttribute('contenteditable') : null;
+    return ce !== null && ce !== 'false';
+  }
+
+  /**
+   * 判断元素是否位于可编辑区域内（含 contenteditable 富文本编辑器、输入框、文本域）
+   * 这些区域里的文本是用户输入的内容，绝不能翻译
+   */
+  function isInEditableRegion(el) {
+    if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
+    if (isEditableHost(el)) return true;
+    if (el.isContentEditable) return true;
+    if (el.closest) {
+      try {
+        if (el.closest('input, textarea, [contenteditable]:not([contenteditable="false"])')) return true;
+      } catch (e) {
+        // ignore
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 翻译元素的常见展示型文本属性
+   * 不翻译通用 value 属性：input 的 value 是用户输入内容
+   * 仅按钮型 input（button / submit / reset）的 value 属于界面文案，允许翻译
    */
   function translateElementAttributes(el) {
     if (!el || el.nodeType !== Node.ELEMENT_NODE) return;
 
-    const attrs = ['value', 'placeholder', 'aria-label', 'title', 'data-original-title'];
+    const attrs = ['placeholder', 'aria-label', 'title', 'data-original-title'];
 
     for (const name of attrs) {
       const original = el.getAttribute(name);
@@ -1089,6 +1122,19 @@
         const translated = translateText(original);
         if (translated !== original) {
           el.setAttribute(name, translated);
+        }
+      }
+    }
+
+    if (el.tagName && el.tagName.toUpperCase() === 'INPUT') {
+      const type = (el.getAttribute('type') || '').toLowerCase();
+      if (type === 'button' || type === 'submit' || type === 'reset') {
+        const original = el.getAttribute('value');
+        if (original) {
+          const translated = translateText(original);
+          if (translated !== original) {
+            el.setAttribute('value', translated);
+          }
         }
       }
     }
@@ -1139,6 +1185,15 @@
       return;
     }
 
+    // 可编辑区域（输入框 / 文本域 / contenteditable 富文本编辑器）：
+    // 只翻译输入框自身的 placeholder 等展示属性，不遍历内部、不碰 value —— 用户输入的内容绝不翻译
+    if (rootNode.nodeType === Node.ELEMENT_NODE && isInEditableRegion(rootNode)) {
+      if (isEditableHost(rootNode)) {
+        translateElementAttributes(rootNode);
+      }
+      return;
+    }
+
     // 文本节点
     if (rootNode.nodeType === Node.TEXT_NODE) {
       // 如果文本节点位于忽略区域内（例如 .prose-lexical.prose），则不翻译
@@ -1149,6 +1204,11 @@
         parentEl.closest &&
         parentEl.closest(CONFIG.IGNORE_SELECTORS)
       ) {
+        return;
+      }
+
+      // 文本节点位于可编辑区域内（contenteditable / textarea 里的输入内容），不翻译
+      if (parentEl && isInEditableRegion(parentEl)) {
         return;
       }
 
